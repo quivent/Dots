@@ -18,6 +18,7 @@ from task_store import TaskStore
 from work_replica import WorkReplica
 from asset_store import AssetStore,MAX_BLOB
 from feedback_inbox import FeedbackNotifications, FeedbackConflict, native_id
+from actor_communication import ActorCommunication, CommunicationDenied, actor_credential
 from crew_badges import CrewBadges
 
 DATA = Path('/var/lib/dots-ops/chat-hub/vmfactory-sync.sqlite')
@@ -41,6 +42,7 @@ class State:
         for key, payload in self.db.execute('SELECT key,payload FROM records'):
             if key in KEYS: self.data[key] = json.loads(payload)
         self.notifications = FeedbackNotifications(self.db)
+        self.communication = ActorCommunication(self.db)
         self.badges = CrewBadges(self.db)
         # Provider sends run on a worker thread: read an immutable cached scalar,
         # never the event-loop SQLite connection from that thread.
@@ -204,7 +206,7 @@ def publisher_scope(token):
     try:
         registry=json.loads(Path('/etc/dots-hub/vmfactory-publishers.json').read_text())
         value=registry.get(hashlib.sha256(token.encode()).hexdigest())
-        if isinstance(value,dict) and isinstance(value.get('agents'),list) and value['agents'] and all(isinstance(a,str) and 0<len(a)<=64 for a in value['agents']):return value
+        if isinstance(value,dict) and value.get('purpose') != 'crew-actor' and isinstance(value.get('agents'),list) and value['agents'] and all(isinstance(a,str) and 0<len(a)<=64 for a in value['agents']):return value
     except (OSError,ValueError):pass
     return None
 
@@ -220,6 +222,23 @@ async def viewer_authorized(request):
             return (await response.json()).get('scope') == 'owner'
     except Exception:
         return False
+
+
+async def actor_context(request):
+    if request.headers.get('Origin'):raise web.HTTPForbidden()
+    state=request.app['state'];credential=actor_credential(bearer(request))
+    try:
+        context=state.communication.context(credential,state.data.get('roster',{}),state.data.get('agents',{}))
+        if request.method=='GET':return web.json_response(context,headers={'Cache-Control':'no-store'})
+        value=await request.json()
+        if not isinstance(value,dict) or set(value)!={'agentId','expectedNativeSessionId'}:
+            raise web.HTTPBadRequest(text='Authorize takes only an exact recipient binding')
+        if not all(isinstance(value[key],str) and value[key] for key in value):
+            raise web.HTTPBadRequest(text='Authorize requires string recipient identities')
+        allowed,reason=state.communication.decision(credential,value['agentId'],value['expectedNativeSessionId'],state.data.get('roster',{}),state.data.get('agents',{}))
+        return web.json_response({'allowed':allowed,'reason':reason,'delivered':False},status=200 if allowed else 403,headers={'Cache-Control':'no-store'})
+    except CommunicationDenied as error:
+        return web.json_response({'allowed':False,'error':str(error),'delivered':False},status=401 if credential is None else 403,headers={'Cache-Control':'no-store'})
 
 
 async def mark_conversation_read(request):
@@ -329,9 +348,14 @@ async def connect(request):
     if request.headers.get('Origin'):
         raise web.HTTPForbidden()
     publishing = request.query.get('role') == 'publisher'
+    acting = request.query.get('role') == 'actor'
+    actor=actor_credential(bearer(request)) if acting else None
     scope=publisher_scope(bearer(request)) if publishing else None
     if publishing:
         if scope is None:raise web.HTTPUnauthorized()
+    elif acting:
+        try:request.app['state'].communication.principal(actor,request.app['state'].data.get('roster',{}),request.app['state'].data.get('agents',{}))
+        except CommunicationDenied:raise web.HTTPUnauthorized()
     elif not await viewer_authorized(request):
         raise web.HTTPUnauthorized()
     ws = web.WebSocketResponse(heartbeat=15, max_msg_size=2 * 1024 * 1024, compress=False)
@@ -343,7 +367,7 @@ async def connect(request):
     await ws.send_json({'type': 'ready', 'revision': state.revision, 'sequence': state.sequence, 'epoch': state.epoch, 'eventSequence': state.wire_sequence})
     queue = asyncio.Queue(maxsize=64)
     if publishing: state.publisher_channels[ws] = queue;state.publisher_scopes[ws]=scope
-    else: state.clients.add(queue)
+    elif not acting: state.clients.add(queue)
     async def write():
         while True:
             text = await queue.get()
@@ -355,7 +379,13 @@ async def connect(request):
     async def authorize_again():
         while not ws.closed:
             await asyncio.sleep(30)
-            valid = publisher_scope(bearer(request)) == scope if publishing else await viewer_authorized(request)
+            if acting:
+                try:
+                    refreshed=actor_credential(bearer(request))
+                    valid=refreshed==actor
+                    state.communication.principal(refreshed,state.data.get('roster',{}),state.data.get('agents',{}))
+                except CommunicationDenied:valid=False
+            else:valid = publisher_scope(bearer(request)) == scope if publishing else await viewer_authorized(request)
             if not valid:
                 await ws.close(code=1008, message=b'Connection authorization revoked')
                 return
@@ -372,6 +402,18 @@ async def connect(request):
                     if not isinstance(agent,str) or not 0<len(agent)<=64:raise ValueError('Invalid agent')
                     if value.get('type') != 'request' or not isinstance(identity, str) or str(uuid.UUID(identity)) != identity.lower() or operation not in ('send', 'stop', 'inspect') or not isinstance(body, dict):
                         raise ValueError('Unsupported request')
+                    if acting:
+                        if operation!='send' or set(value)-{'type','id','operation','body','agentId','expectedNativeSessionId'}:
+                            queue.put_nowait(json.dumps({'type':'rpcResult','id':identity,'status':403,'body':{'error':'Actor credentials permit only session-bound direction messages; actor identity cannot be claimed in the request.'}}))
+                            continue
+                        try:
+                            refreshed=actor_credential(bearer(request))
+                            if refreshed!=actor:raise CommunicationDenied('Actor credential was revoked or changed')
+                            allowed,reason=state.communication.decision(refreshed,agent,value.get('expectedNativeSessionId'),state.data.get('roster',{}),state.data.get('agents',{}))
+                            if not allowed:raise CommunicationDenied(reason)
+                        except CommunicationDenied as error:
+                            queue.put_nowait(json.dumps({'type':'rpcResult','id':identity,'status':403,'body':{'error':str(error)}}))
+                            continue
                     if operation == 'send':
                         content = body.get('content', {})
                         if (body.get('request_id') != identity or body.get('idempotency_token') != identity or body.get('work_approved') is not True or not isinstance(content, dict) or content.get('attachments') != [] or not isinstance(content.get('text'), str) or not content['text'].strip() or len(content['text']) > 12000):
@@ -395,8 +437,20 @@ async def connect(request):
                         queue.put_nowait(json.dumps({'type':'rpcResult','id':identity,'status':503,'body':{'error':'This agent’s server is offline. Nothing was queued.'}}))
                         continue
                     publisher = publishers[-1]
+                    if acting:
+                        try:state.communication.reserve(identity,actor,agent,expected,state.data.get('roster',{}),state.data.get('agents',{}))
+                        except CommunicationDenied as error:
+                            queue.put_nowait(json.dumps({'type':'rpcResult','id':identity,'status':403,'body':{'error':str(error)}}))
+                            continue
+                        name=next((row.get('name',actor['agentId']) for row in state.data.get('roster',{}).get('crew',[]) if row.get('id')==actor['agentId']),actor['agentId'])
+                        notice='No reply to the application lead; record progress/blockers in canonical tasks/shared evidence.' if actor['grant']=='application-directions' else 'Use canonical tasks/shared evidence; preserve the single coordinator-reply rule.'
+                        header='[Authenticated crew message from '+name+'; agent '+actor['agentId']+'; native session '+actor['nativeSessionId']+'. '+notice+']\n\n'
+                        if len(header)+len(body['content']['text'])>12000:
+                            queue.put_nowait(json.dumps({'type':'rpcResult','id':identity,'status':413,'body':{'error':'Actor message plus authenticated provenance exceeds the input bound; nothing sent.'}}))
+                            continue
+                        body={**body,'content':{**body['content'],'text':header+body['content']['text']}}
                     state.requests[identity] = (queue, publisher)
-                    state.publisher_channels[publisher].put_nowait(json.dumps({'type':'request','id':identity,'operation':operation,'body':body,'agentId':agent,**({'expectedNativeSessionId':expected} if expected is not None else {})}))
+                    state.publisher_channels[publisher].put_nowait(json.dumps({'type':'request','id':identity,'operation':operation,'body':body,'agentId':agent,**({'expectedNativeSessionId':expected} if expected is not None else {}),**({'senderActor':actor} if acting else {})}))
                     async def timeout(identity=identity, owner=queue):
                         await asyncio.sleep(30)
                         waiting = state.requests.get(identity)
@@ -493,6 +547,8 @@ def application(path=DATA):
     app.router.add_get('/v1/vmfactory/maestro', history)
     app.router.add_get('/v1/vmfactory/agents/{agent}/history',history)
     app.router.add_get('/v1/vmfactory/connect', connect)
+    app.router.add_get('/v1/vmfactory/communication/context',actor_context)
+    app.router.add_post('/v1/vmfactory/communication/authorize',actor_context)
     return app
 
 
