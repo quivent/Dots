@@ -8,7 +8,7 @@ from crew_grant_command import GrantCommandError
 from crew_grant_policy import allows
 
 
-def enroll_existing(db, *, read_directory, actor, verified_target, member_id, name):
+def enroll_existing(db, *, read_directory, actor, verified_target, member_id, name, publish_roster):
     """Enroll a target attested by the trusted native connector.
 
     The caller authenticates actor and verifies verified_target independently
@@ -49,7 +49,7 @@ def enroll_existing(db, *, read_directory, actor, verified_target, member_id, na
                     return {'state': 'already-enrolled', 'member': member}
                 raise GrantCommandError('The member ID or native session is already registered.')
         roster['crew'].append(member)
-        db.execute("UPDATE records SET payload=? WHERE key='roster'", (json.dumps(roster),))
+        publish_roster(roster)
         db.commit()
         return {'state': 'enrolled', 'member': member}
     except BaseException:

@@ -12,7 +12,7 @@ from crew_grant_member_proof import verify_member_action
 from crew_grant_self_policy import narrow_recipients
 
 
-def install_member_actions(app, *, db, read_directory, member_signers, verify_target):
+def install_member_actions(app, *, db, read_directory, member_signers, verify_target, publish_roster):
     async def act(request):
         length = request.content_length
         if length is None or not 0 < length <= 16384:
@@ -51,6 +51,7 @@ def install_member_actions(app, *, db, read_directory, member_signers, verify_ta
                 result = enroll_existing(
                     db, read_directory=current, actor=actor, verified_target=target,
                     member_id=args['memberId'], name=args['name'],
+                    publish_roster=publish_roster,
                 )
         except GrantCommandError as error:
             raise web.HTTPForbidden(text=str(error)) from None

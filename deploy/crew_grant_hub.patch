@@ -27,7 +27,7 @@
                      elif body:
                          raise ValueError('Stop, inspect and resume take no fields')
                      if operation == 'inspect' and state.data.get('agents',{}).get(agent,{}).get('capabilities',{}).get('inspect') is not True:
-@@ -816,6 +836,24 @@
+@@ -816,6 +836,32 @@
      install_crew_directory(app, viewer_access)
      from crew_operations_routes import install_crew_operations
      install_crew_operations(app, viewer_access, enable_appointments=True, appointment_servers=('mac',), appointment_accounts=('primary',))
@@ -44,10 +44,18 @@
 +    )
 +    from crew_grant_member_routes import install_member_actions
 +    from crew_grant_target_proof import target_verifier
++
++    def publish_enrolled_roster(roster):
++        state = app['state']
++        delta = state.publish({'roster': roster})
++        if delta:
++            state.broadcast({'type': 'update', 'revision': state.revision, 'changes': delta})
++
 +    install_member_actions(
 +        app, db=app['state'].db, read_directory=read_grant_directory,
 +        member_signers='/etc/dots-hub/crew-member-allowed-signers',
 +        verify_target=target_verifier('/etc/dots-hub/crew-publisher-allowed-signers'),
++        publish_roster=publish_enrolled_roster,
 +    )
      install_crew_operations_admission(app, viewer_access)
      install_task_reads(app, viewer_access)

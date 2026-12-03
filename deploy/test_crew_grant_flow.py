@@ -76,11 +76,16 @@ class GrantFlow(unittest.IsolatedAsyncioTestCase):
             async def access(request):
                 return SimpleNamespace(owner=request.headers.get('X-Test-Owner') == 'yes')
 
+            published = []
+            def publish_roster(roster):
+                db.execute("UPDATE records SET payload=? WHERE key='roster'", (json.dumps(roster),))
+                published.append(roster)
+
             app = web.Application()
             install_crew_grants(app, access, db=db, read_directory=directory,
                                 allowed_signers=owner_allowed)
             install_member_actions(app, db=db, read_directory=directory, member_signers=member_allowed,
-                                   verify_target=target_verifier(connector_allowed))
+                                   verify_target=target_verifier(connector_allowed), publish_roster=publish_roster)
             async with TestClient(TestServer(app)) as client:
                 grants = '/v1/vmfactory/operations/grants'
                 actions = '/v1/vmfactory/operations/member-actions'
@@ -115,6 +120,7 @@ class GrantFlow(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await result.json())['member']['sessionId'], incoming)
                 self.assertEqual((await client.post(actions, json=current)).status, 403)
                 self.assertEqual(len(directory(db)['rosterBindings']), 2)
+                self.assertEqual([r['crew'][-1]['sessionId'] for r in published], [incoming])
 
                 policy = json.loads(db.execute(
                     'SELECT payload FROM coordination_policy WHERE id=1'
