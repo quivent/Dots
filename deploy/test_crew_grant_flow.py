@@ -116,6 +116,44 @@ class GrantFlow(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.post(actions, json=current)).status, 403)
                 self.assertEqual(len(directory(db)['rosterBindings']), 2)
 
+                policy = json.loads(db.execute(
+                    'SELECT payload FROM coordination_policy WHERE id=1'
+                ).fetchone()[0])
+                policy['operationsCoordinatorGrants'] = {
+                    'reed': {'sessionId': reed, 'recipients': {incoming: 'new'}},
+                }
+                with db:
+                    db.execute(
+                        'UPDATE coordination_policy SET payload=?,revision=revision+1 WHERE id=1',
+                        (json.dumps(policy),),
+                    )
+
+                def self_policy(targets):
+                    return sign_action(
+                        member, operation='self-policy', arguments={'recipientSessions': targets},
+                        session_id=reed, revision=directory(db)['revision'],
+                    )
+
+                self.assertEqual((await client.post(actions, json=self_policy([]))).status, 403)
+                self_grant = sign(
+                    'self-policy', owner, OWNER_NAMESPACE, revision=directory(db)['revision'],
+                    requestId=str(uuid.uuid4()),
+                    message='I grant Reed permission to change their own policy',
+                )
+                granted = await client.post(grants, json=self_grant, headers=headers)
+                self.assertEqual(granted.status, 200, await granted.text())
+                unapproved = self_policy([incoming, str(uuid.uuid4())])
+                self.assertEqual((await client.post(actions, json=unapproved)).status, 403)
+                removed = await client.post(actions, json=self_policy([]))
+                self.assertEqual(removed.status, 200, await removed.text())
+                self.assertEqual((await removed.json())['recipientSessions'], [])
+                self.assertEqual((await client.post(actions, json=self_policy([incoming]))).status, 403)
+                policy = json.loads(db.execute(
+                    'SELECT payload FROM coordination_policy WHERE id=1'
+                ).fetchone()[0])
+                self.assertEqual(policy['operationsCoordinatorGrants']['reed']['recipients'], {})
+
+
 
 if __name__ == '__main__':
     unittest.main()
