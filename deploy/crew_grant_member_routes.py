@@ -30,9 +30,14 @@ def install_member_actions(app, *, db, read_directory, member_signers, verify_ta
             return directory
 
         try:
-            actor = verify_member_action(envelope, read_directory(db), member_signers)
+            with db:
+                db.execute('BEGIN')
+                directory = read_directory(db)
+            actor = verify_member_action(envelope, directory, member_signers)
             args = envelope['arguments']
-            if envelope['operation'] == 'self-policy':
+            if envelope['operation'] == 'read-revision':
+                result = {'revision': directory['revision']}
+            elif envelope['operation'] == 'self-policy':
                 if args.keys() != {'recipientSessions'}:
                     raise GrantCommandError('Specify only the retained recipient sessions.')
                 result = narrow_recipients(

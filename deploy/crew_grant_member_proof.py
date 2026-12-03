@@ -21,9 +21,12 @@ def verify_member_action(envelope, directory, allowed_signers, *, now=None):
     expires = envelope['expiresAt']
     signature = envelope['signature']
     now = time.time() if now is None else now
+    operation = envelope['operation']
     if (
-        not exact or envelope['revision'] != directory['revision']
-        or envelope['operation'] not in ('enroll', 'self-policy')
+        not exact
+        or operation not in ('enroll', 'self-policy', 'read-revision')
+        or (operation == 'read-revision' and (envelope['revision'] is not None or envelope['arguments'] != {}))
+        or (operation != 'read-revision' and envelope['revision'] != directory['revision'])
         or not isinstance(envelope['arguments'], dict)
         or type(expires) is not int or not now < expires <= now + 300
         or not isinstance(signature, str) or len(signature) > 4096 or not signature.isascii()

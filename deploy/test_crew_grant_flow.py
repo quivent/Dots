@@ -99,8 +99,16 @@ class GrantFlow(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.post(actions, json=before)).status, 403)
                 self.assertEqual((await client.post(grants, json=envelope)).status, 403)
                 self.assertEqual((await client.post(grants, json=envelope, headers=headers)).status, 200)
+                discovery = sign_action(member, operation='read-revision', arguments={},
+                                        session_id=reed, revision=None)
+                bad_discovery = dict(discovery, sessionId=incoming)
+                self.assertEqual((await client.post(actions, json=bad_discovery)).status, 403)
+                response = await client.post(actions, json=discovery)
+                self.assertEqual(response.status, 200)
+                discovered = (await response.json())['revision']
+                self.assertEqual(discovered, directory(db)['revision'])
                 current = sign_action(member, operation='enroll', arguments=arguments,
-                                      session_id=reed, revision=directory(db)['revision'])
+                                      session_id=reed, revision=discovered)
                 self.assertEqual((await client.post(actions, json=before)).status, 403)
                 result = await client.post(actions, json=current)
                 self.assertEqual(result.status, 200, await result.text())

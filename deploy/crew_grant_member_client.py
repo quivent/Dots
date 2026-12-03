@@ -48,7 +48,7 @@ def main():
     parser.add_argument('--origin', required=True)
     parser.add_argument('--signing-key', type=Path, required=True)
     parser.add_argument('--session-id', required=True)
-    parser.add_argument('--revision', required=True)
+    parser.add_argument('--revision', help='Use an already observed Crew revision.')
     parser.add_argument('--arguments', type=Path, required=True)
     parser.add_argument('operation', choices=['enroll', 'self-policy'])
     args = parser.parse_args()
@@ -59,8 +59,14 @@ def main():
     arguments = json.loads(raw)
     if not isinstance(arguments, dict):
         parser.error('Arguments must be a JSON object.')
+    revision = args.revision
+    if revision is None:
+        revision = submit(args.origin, sign_action(
+            args.signing_key, session_id=args.session_id, revision=None,
+            operation='read-revision', arguments={},
+        ))['revision']
     print(json.dumps(submit(args.origin, sign_action(
-        args.signing_key, session_id=args.session_id, revision=args.revision,
+        args.signing_key, session_id=args.session_id, revision=revision,
         operation=args.operation, arguments=arguments,
     )), indent=2))
 
