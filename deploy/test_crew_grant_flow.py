@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from crew_grant_member_proof import NAMESPACE as MEMBER_NAMESPACE
+from crew_grant_member_client import sign_action
 from crew_grant_member_routes import install_member_actions
 from crew_grant_proof import NAMESPACE as OWNER_NAMESPACE, signing_payload
 from crew_grant_routes import install_crew_grants
@@ -94,13 +94,13 @@ class GrantFlow(unittest.IsolatedAsyncioTestCase):
                              sessionId=incoming, serverId=placement[0], accountId=placement[1],
                              codexHome=placement[2], enrollerSessionId=reed)
                 arguments = dict(new, targetProof=proof)
-                before = sign('before', member, MEMBER_NAMESPACE, operation='enroll',
-                              arguments=arguments, sessionId=reed, revision=directory(db)['revision'])
+                before = sign_action(member, operation='enroll', arguments=arguments,
+                                     session_id=reed, revision=directory(db)['revision'])
                 self.assertEqual((await client.post(actions, json=before)).status, 403)
                 self.assertEqual((await client.post(grants, json=envelope)).status, 403)
                 self.assertEqual((await client.post(grants, json=envelope, headers=headers)).status, 200)
-                current = sign('after', member, MEMBER_NAMESPACE, operation='enroll',
-                               arguments=arguments, sessionId=reed, revision=directory(db)['revision'])
+                current = sign_action(member, operation='enroll', arguments=arguments,
+                                      session_id=reed, revision=directory(db)['revision'])
                 self.assertEqual((await client.post(actions, json=before)).status, 403)
                 result = await client.post(actions, json=current)
                 self.assertEqual(result.status, 200, await result.text())
