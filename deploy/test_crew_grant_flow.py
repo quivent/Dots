@@ -73,8 +73,16 @@ class GrantFlow(unittest.IsolatedAsyncioTestCase):
                     ],
                 }
 
+            device, other_device = (str(uuid.uuid4()) for _ in range(2))
+            device_signers = root / 'devices'
+            device_signers.mkdir()
+
             async def access(request):
-                return SimpleNamespace(owner=request.headers.get('X-Test-Owner') == 'yes')
+                device_header = request.headers.get('X-Test-Device')
+                if device_header in (device, other_device):
+                    request['studio_identity_health'] = {'scope': 'hosted', 'device_id': device_header}
+                    return SimpleNamespace(owner=False, allows=lambda operation: operation == 'send')
+                return SimpleNamespace(owner=request.headers.get('X-Test-Owner') == 'yes', allows=lambda _: False)
 
             published = []
             def publish_roster(roster):
@@ -83,7 +91,7 @@ class GrantFlow(unittest.IsolatedAsyncioTestCase):
 
             app = web.Application()
             install_crew_grants(app, access, db=db, read_directory=directory,
-                                allowed_signers=owner_allowed)
+                                allowed_signers=owner_allowed, device_signers=device_signers)
             install_member_actions(app, db=db, read_directory=directory, member_signers=member_allowed,
                                    verify_target=target_verifier(connector_allowed), publish_roster=publish_roster)
             async with TestClient(TestServer(app)) as client:
@@ -103,6 +111,13 @@ class GrantFlow(unittest.IsolatedAsyncioTestCase):
                                      session_id=reed, revision=directory(db)['revision'])
                 self.assertEqual((await client.post(actions, json=before)).status, 403)
                 self.assertEqual((await client.post(grants, json=envelope)).status, 403)
+                phone = {'X-Test-Device': device}
+                self.assertEqual((await client.get(grants, headers=phone)).status, 200)
+                self.assertEqual((await client.post(grants, json=envelope, headers=phone)).status, 503)
+                (device_signers / device).write_text(owner_allowed.read_text())
+                other_phone = {'X-Test-Device': other_device}
+                self.assertEqual((await client.post(grants, json=envelope, headers=other_phone)).status, 503)
+                self.assertEqual((await client.post(grants, json=envelope, headers=phone)).status, 200)
                 self.assertEqual((await client.post(grants, json=envelope, headers=headers)).status, 200)
                 discovery = sign_action(member, operation='read-revision', arguments={},
                                         session_id=reed, revision=None)

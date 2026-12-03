@@ -27,7 +27,7 @@
                      elif body:
                          raise ValueError('Stop, inspect and resume take no fields')
                      if operation == 'inspect' and state.data.get('agents',{}).get(agent,{}).get('capabilities',{}).get('inspect') is not True:
-@@ -816,6 +836,32 @@
+@@ -816,6 +836,33 @@
      install_crew_directory(app, viewer_access)
      from crew_operations_routes import install_crew_operations
      install_crew_operations(app, viewer_access, enable_appointments=True, appointment_servers=('mac',), appointment_accounts=('primary',))
@@ -40,6 +40,7 @@
 +    install_crew_grants(
 +        app, viewer_access, db=app['state'].db, read_directory=read_grant_directory,
 +        allowed_signers='/etc/dots-hub/crew-grant-allowed-signers',
++        device_signers='/etc/dots-hub/crew-grant-devices',
 +        apply_communication=apply_grant_communication,
 +    )
 +    from crew_grant_member_routes import install_member_actions
