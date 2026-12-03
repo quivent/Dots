@@ -1,6 +1,33 @@
 --- a/vmfactory_hub.py
 +++ b/vmfactory_hub.py
-@@ -816,6 +816,24 @@
+@@ -634,6 +634,26 @@
+                         content = body.get('content', {})
+                         if (body.get('request_id') != identity or body.get('idempotency_token') != identity or body.get('work_approved') is not True or not isinstance(content, dict) or content.get('attachments') != [] or not isinstance(content.get('text'), str) or not content['text'].strip() or len(content['text']) > 12000):
+                             raise ValueError('Invalid explicit message')
++                        from crew_grant_chat import chat_grant
++                        from crew_grant_command import GrantCommandError
++                        try:
++                            receipt = chat_grant(
++                                content['text'], body.get('grantProof'),
++                                authenticated_owner=access.owner,
++                                submit=request.app['crew_grant_submit'],
++                            )
++                        except GrantCommandError as error:
++                            await ws.send_json({'type':'rpcResult','id':identity,'status':403,
++                                                'body':{'error':str(error)}})
++                            continue
++                        except (web.HTTPException, sqlite3.Error) as error:
++                            await ws.send_json({'type':'rpcResult','id':identity,'status':getattr(error,'status',503),
++                                                'body':{'error':getattr(error,'text','Crew grants are unavailable.')}})
++                            continue
++                        if receipt is not None:
++                            await ws.send_json({'type':'rpcResult','id':identity,'status':200,
++                                                'body':{'grantReceipt':receipt}})
++                            continue
+                     elif body:
+                         raise ValueError('Stop, inspect and resume take no fields')
+                     if operation == 'inspect' and state.data.get('agents',{}).get(agent,{}).get('capabilities',{}).get('inspect') is not True:
+@@ -816,6 +836,24 @@
      install_crew_directory(app, viewer_access)
      from crew_operations_routes import install_crew_operations
      install_crew_operations(app, viewer_access, enable_appointments=True, appointment_servers=('mac',), appointment_accounts=('primary',))

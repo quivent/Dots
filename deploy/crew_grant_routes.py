@@ -17,6 +17,17 @@ def install_crew_grants(app, viewer_access, *, db, read_directory, allowed_signe
     migrate(db)
     db.commit()
 
+    def submit(envelope):
+        if not Path(allowed_signers).is_file():
+            raise web.HTTPServiceUnavailable(text='Crew owner signing has not been configured.')
+        return issue_grant(
+            db, envelope, allowed_signers,
+            read_directory=read_directory,
+            write_grant=partial(write_policy_grant, apply_communication=apply_communication),
+        )
+
+    app['crew_grant_submit'] = submit
+
     async def issue(request):
         access = await viewer_access(request)
         if access is None or not access.owner:
@@ -32,11 +43,7 @@ def install_crew_grants(app, viewer_access, *, db, read_directory, allowed_signe
         except (ValueError, asyncio.IncompleteReadError, asyncio.TimeoutError):
             raise web.HTTPBadRequest(text='Invalid signed grant JSON.') from None
         try:
-            receipt = issue_grant(
-                db, envelope, allowed_signers,
-                read_directory=read_directory,
-                write_grant=partial(write_policy_grant, apply_communication=apply_communication),
-            )
+            receipt = submit(envelope)
         except GrantCommandError as error:
             raise web.HTTPBadRequest(text=str(error)) from None
         except sqlite3.Error:
