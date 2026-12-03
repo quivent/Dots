@@ -1,0 +1,27 @@
+--- a/vmfactory_hub.py
++++ b/vmfactory_hub.py
+@@ -816,6 +816,24 @@
+     install_crew_directory(app, viewer_access)
+     from crew_operations_routes import install_crew_operations
+     install_crew_operations(app, viewer_access, enable_appointments=True, appointment_servers=('mac',), appointment_accounts=('primary',))
++    import crew_operations_routes
++    from crew_grant_operations import operations_adapter
++    from crew_grant_routes import install_crew_grants
++    read_grant_directory, apply_grant_communication = operations_adapter(
++        crew_operations_routes, frozenset(('mac',)), frozenset(('primary',)),
++    )
++    install_crew_grants(
++        app, viewer_access, db=app['state'].db, read_directory=read_grant_directory,
++        allowed_signers='/etc/dots-hub/crew-grant-allowed-signers',
++        apply_communication=apply_grant_communication,
++    )
++    from crew_grant_member_routes import install_member_actions
++    from crew_grant_target_proof import target_verifier
++    install_member_actions(
++        app, db=app['state'].db, read_directory=read_grant_directory,
++        member_signers='/etc/dots-hub/crew-member-allowed-signers',
++        verify_target=target_verifier('/etc/dots-hub/crew-publisher-allowed-signers'),
++    )
+     install_crew_operations_admission(app, viewer_access)
+     install_task_reads(app, viewer_access)
+     from server_telemetry_routes import install_server_telemetry
